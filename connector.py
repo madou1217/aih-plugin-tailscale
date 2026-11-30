@@ -377,73 +377,27 @@ def read_status(binary, state):
 
 
 def connectivity_from_status(data, running, state):
+    """Legacy v1 has one path slot: never summarize a multi-peer topology as direct."""
     if not running:
         return {"mode": "unavailable", "confidence": "observed"}
     peers = data.get("Peer") or {}
-    if not isinstance(peers, dict):
-        peers = {}
-    direct = []
-    relayed = []
-    for peer in peers.values():
-        if not isinstance(peer, dict) or not peer.get("Online"):
-            continue
-        cur = str(peer.get("CurAddr") or "").strip()
-        relay = str(peer.get("Relay") or "").strip()
-        if cur:
-            direct.append((peer, cur))
-        elif relay:
-            relayed.append((peer, relay))
     observed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    if direct:
-        peer, addr = direct[0]
-        return {
-            "mode": "direct-p2p",
-            "confidence": "observed",
-            "observedAt": observed,
-            "peerId": str(peer.get("ID") or peer.get("PublicKey") or ""),
-            "latencyMs": int(peer.get("LatencyMs") or 0),
-            "evidence": {"source": "tailscale status --json", "path": "Peer.CurAddr", "transport": "direct"},
-        }
-    # status 的 CurAddr 在部分版本/用户态 daemon 下不会及时刷新；
-    # tailscale ping 直接报告本次探测走的路径，作为更直接的证据。
-    ping_peer = None
-    for peer in peers.values():
-        if isinstance(peer, dict) and peer.get("Online"):
-            ping_peer = peer.get("HostName") or peer.get("DNSName") or (peer.get("TailscaleIPs") or [None])[0]
-            if ping_peer:
-                break
-    if ping_peer:
-        binary = binary_path()
-        code, out, _ = run([binary, *socket_args(state), "ping", "-c", "3", str(ping_peer)], timeout=20)
-        if code == 0:
-            lines = [line.strip() for line in (out or "").splitlines() if "pong from" in line]
-            direct_line = next((line for line in lines if "via DERP" not in line and " via " in line), None)
-            if direct_line:
-                return {
-                    "mode": "direct-p2p",
-                    "confidence": "observed",
-                    "observedAt": observed,
-                    "peerId": str(ping_peer),
-                    "evidence": {"source": "tailscale ping", "path": "non-DERP endpoint", "transport": "direct"},
-                }
-            if any("via DERP" in line for line in lines):
-                return {
-                    "mode": "derp-relay",
-                    "confidence": "observed",
-                    "observedAt": observed,
-                    "peerId": str(ping_peer),
-                    "evidence": {"source": "tailscale ping", "path": "via DERP", "transport": "derp"},
-                }
-    if relayed:
-        peer, relay = relayed[0]
-        return {
-            "mode": "derp-relay",
-            "confidence": "observed",
-            "observedAt": observed,
-            "peerId": str(peer.get("ID") or peer.get("PublicKey") or ""),
-            "evidence": {"source": "tailscale status --json", "path": "Peer.Relay", "transport": "derp"},
-        }
-    return {"mode": "unknown", "confidence": "observed", "observedAt": observed}
+    unknown = {"mode": "unknown", "confidence": "observed", "observedAt": observed}
+    if not isinstance(peers, dict):
+        return unknown
+    online = [peer for peer in peers.values() if isinstance(peer, dict) and peer.get("Online")]
+    if len(online) != 1:
+        return unknown
+    peer = online[0]
+    peer_id = str(peer.get("ID") or peer.get("PublicKey") or "")
+    if not peer_id or not peer.get("Active") or not str(peer.get("CurAddr") or "").strip():
+        # Relay is a home-region hint, not proof that live traffic used DERP.
+        return unknown
+    return {
+        "mode": "direct-p2p", "confidence": "observed", "observedAt": observed,
+        "peerId": peer_id,
+        "evidence": {"source": "tailscale status --json", "path": "active Peer.CurAddr", "transport": "direct"},
+    }
 
 
 def status_view(state=None):
