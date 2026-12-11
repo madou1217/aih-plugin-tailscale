@@ -8,17 +8,19 @@ AIH `network.connector` plugin for **Tailscale**.
 
 ## Connectivity reporting
 
-The plugin reads `tailscale status --json` and distinguishes:
+The legacy v1 connectivity result has one path slot. The plugin reads
+`tailscale status --json` and reports only the evidence that slot can represent:
 
 | Mode | Evidence |
 |---|---|
-| `direct-p2p` | an online peer with a non-empty `CurAddr`, or `tailscale ping` reaching a non-DERP endpoint |
-| `derp-relay` | an online peer that only exposes a `Relay`, or ping only reports `via DERP` |
+| `direct-p2p` | exactly one online peer, with a peer ID, `Active=true`, and a non-empty `CurAddr` |
 | `unavailable` | Tailscale not running / not installed |
-| `unknown` | running, but no peer evidence |
+| `unknown` | multiple online peers, an inactive peer, or missing current path evidence |
 
-`direct-p2p` is returned only with `Peer.CurAddr` or a `tailscale ping` non-DERP endpoint; A DERP relay is
-never relabeled as direct P2P.
+`Peer.Relay` identifies a home region and does not prove that live traffic used
+DERP. This result does not infer a DERP path from that field or select an
+arbitrary peer to summarize a topology. Read the returned `peerId` when comparing
+this evidence with the intended peer.
 
 ## Install
 
