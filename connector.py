@@ -400,6 +400,17 @@ def connectivity_from_status(data, running, state):
     }
 
 
+def configuration_view(state):
+    config = state.get("config") or {}
+    public = ('hostname', 'socketPath')
+    return {
+        "values": {key: str(config[key]) for key in public if config.get(key)},
+        "configuredFields": sorted(key for key, value in config.items() if str(value).strip()),
+        "complete": True,
+        "pendingApply": bool(state.get("pendingApply")),
+    }
+
+
 def status_view(state=None):
     state = state or load_state()
     binary = binary_path()
@@ -422,8 +433,10 @@ def status_view(state=None):
     if not installed:
         message = "未找到 tailscale，可执行 install 通过 Homebrew 安装"
     elif not running:
-        message = "Tailscale 未运行；可在配置 authKey 后执行 enable"
+        message = "设备未连接；点击连接后按登录提示授权，也可在连接设置中填写 Auth Key"
     return {
+        "configuration": configuration_view(state),
+        "links": [{"label": "打开 Tailscale 登录授权", "url": data["AuthURL"]}] if not running and isinstance(data.get("AuthURL"), str) and data["AuthURL"].startswith("https://login.tailscale.com/") else [],
         "installed": installed,
         "enabled": running or bool(state.get("enabled")),
         "running": running,
@@ -449,6 +462,7 @@ def describe():
                 {"id": "uninstall", "label": "卸载 tailscale", "confirmation": "required"},
                 {"id": "configure", "label": "配置 Auth Key / 代理", "inputKind": "secret", "confirmation": "required"},
                 {"id": "enable", "label": "连接 Tailnet", "confirmation": "required"},
+                {"id": "restart", "label": "应用配置并重新连接", "confirmation": "required"},
                 {"id": "disable", "label": "断开 Tailnet", "confirmation": "required"},
                 {"id": "autostart-enable", "label": "开机自启（插件守护进程）", "confirmation": "required"},
                 {"id": "autostart-disable", "label": "取消开机自启", "confirmation": "required"},
@@ -498,9 +512,12 @@ def configure(state, value):
     elif isinstance(value, str):
         config["authKey"] = value.strip()
     config = {key: val for key, val in config.items() if val}
+    changed = config != (state.get("config") or {})
+    if changed:
+        state["pendingApply"] = True
     state["config"] = config
     save_state(state)
-    return {"ok": True, "changed": bool(config), "message": "配置已保存" if config else "配置为空", "status": status_view(state)}
+    return {"ok": True, "changed": changed, "message": "配置已保存" if config else "配置为空", "status": status_view(state)}
 
 
 def install(state):
@@ -541,7 +558,9 @@ def enable(state):
     if not binary:
         return {"ok": False, "changed": False, "message": "tailscale 尚未安装", "status": status_view(state)}
     config = state.get("config") or {}
-    args = [binary, *socket_args(state), "up"]
+    # Bound the wait for interactive authorization. The persistent daemon keeps
+    # the login pending; return its AuthURL to the workspace without waiting 90s.
+    args = [binary, *socket_args(state), "up", "--timeout=8s"]
     hostname = str(config.get("hostname") or "").strip()
     if hostname:
         args += ["--hostname", hostname]
@@ -581,17 +600,19 @@ def enable(state):
         text = (err or out).strip()
         log(text)
         # Login URLs are safe to surface; keys never are.
-        message = "连接失败；如需登录，请在终端执行 tailscale up 完成授权"
+        status = status_view(state)
+        message = "连接未完成；请检查下方状态，或使用登录入口授权后刷新"
         links = []
         if on_linux() and sudo_refused(text):
             message = "需要管理员权限：请在终端执行 sudo tailscale up，或为当前用户配置免密 sudo 后重试"
-        elif "https://" in text:
-            last = text.splitlines()[-1].strip()
-            url = last[last.find("https://"):].split()[0].strip("\"'")
-            message = "需要登录授权：请打开下方登录链接完成授权后重试"
-            if url:
-                links = [{"label": "打开 Tailscale 登录授权", "url": url}]
-        return {"ok": False, "changed": False, "message": message, "output": output, "links": links, "status": status_view(state)}
+        else:
+            import re
+            match = re.search(r"https://login\.tailscale\.com/[^\s\"'<>]+", text)
+            links = status.get("links") or ([{"label": "打开 Tailscale 登录授权", "url": match.group(0)}] if match else [])
+            if links:
+                message = "请在浏览器中授权这台设备，完成后返回刷新连接状态"
+        return {"ok": False, "changed": False, "message": message, "output": output, "links": links, "status": status}
+    state["pendingApply"] = False
     state["enabled"] = True
     save_state(state)
     return {"ok": True, "changed": True, "message": "已连接 Tailnet", "status": status_view(state)}
@@ -628,6 +649,11 @@ def operate(action, value):
         return uninstall(state)
     if action == "configure":
         return configure(state, value)
+    if action == "restart":
+        stopped = disable(state)
+        if not stopped.get("ok"):
+            return stopped
+        return enable(load_state())
     if action == "enable":
         return enable(state)
     if action == "disable":

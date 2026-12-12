@@ -140,3 +140,13 @@ static package first — `install` only automates Homebrew on macOS.
   structured link so the WebUI can open it (the browser uses its own network).
 - The WebUI never silently changes system/browser proxy settings.
 - No Electron/WebView/CDP.
+
+## Guided connection workspace
+
+The AIH plugin workspace separates connection overview, configuration, and
+diagnostics. The authenticated status projection reports only allowlisted
+non-secret configuration values, configured field names, configuration
+completeness, and whether saved changes still need applying. Secret values
+are never returned. Saving a configuration does not claim that it is active.
+Successful connection application clears the pending flag; failed application
+keeps it visible. Existing state remains compatible with this version.
